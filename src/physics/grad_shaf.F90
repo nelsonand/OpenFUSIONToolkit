@@ -239,7 +239,7 @@ TYPE :: gs_factory
   INTEGER(i4) :: bc_nrhs = 0 !< Number of terms in free-boundary BC
   INTEGER(i4) :: nlim_con = 0 !< Number of node points in limiter contour list
   INTEGER(i4) :: lim_nloops = 0 !< Number of limiter loops
-  INTEGER(i4) :: n_eq = 1 !< Number of limiter loops
+  INTEGER(i4) :: n_eq = 1 !< Number of equilibria, each with a solver in `gs_solvers`
   INTEGER(i4) :: eq_count = 0 !< Number of time steps written to plot files
   REAL(r8) :: rmin = 0.d0 !< Minimum radial coordinate in model (see \ref doc_tokamaker_model_options_lim)
   REAL(r8) :: rmax = 0.d0 !< Maximum radial coordinate in model
@@ -253,7 +253,6 @@ TYPE :: gs_factory
   REAL(r8) :: plasma_hrms = -1.d0 !< Characteristic cell size in the plasma region (square root of the RMS cell area)
   REAL(r8) :: timing(4) = 0.d0 !< Timing for each phase of solve
   REAL(r8) :: target_weights(3) = -1.d0 !< Weight for global targets when treated as soft constraints (negative for hard constraints)
-  REAL(r8) :: isoflux_grad_wt_lim = -1.d0 !< Limit for isoflux inverse gradient weighting (negative to disable)
   LOGICAL, POINTER, DIMENSION(:) :: axis_flag => NULL() !< FE boundary flag for on-axis nodes
   LOGICAL, POINTER, DIMENSION(:) :: saddle_pmask => NULL() !< Point mask for saddle search
   LOGICAL, POINTER, DIMENSION(:) :: saddle_cmask => NULL() !< Cell mask for saddle search
@@ -349,6 +348,7 @@ TYPE :: gs_equil
   INTEGER(i4) :: saddle_ntargets = 0 !< Number of saddle target locations
   INTEGER(i4) :: flux_ntargets = 0 !< Number of \f$ \psi \f$ target locations
   INTEGER(i4) :: mirnov_ntargets = 0 !< Number of Mirnov (B-field) target locations
+  REAL(r8) :: isoflux_grad_wt_lim = -1.d0 !< Limit for isoflux inverse gradient weighting (negative to disable)
   REAL(r8) :: psiscale = 1.d0 !< Solution scale factor for homogeneous equilibria
   REAL(r8) :: psimax = 1.d0 !< Maximum \f$ \psi \f$ value for homogeneous equilibria
   REAL(r8) :: ffp_scale = 1.d0 !< Scale factor for F*F' or F' profile (see mode)
@@ -1232,6 +1232,7 @@ ALLOCATE(self%coil_currs,SOURCE=source%coil_currs)
 !
 self%isoflux_ntargets=source%isoflux_ntargets
 IF(self%isoflux_ntargets>0)ALLOCATE(self%isoflux_targets,SOURCE=source%isoflux_targets)
+self%isoflux_grad_wt_lim=source%isoflux_grad_wt_lim
 self%saddle_ntargets=source%saddle_ntargets
 IF(self%saddle_ntargets>0)ALLOCATE(self%saddle_targets,SOURCE=source%saddle_targets)
 self%flux_ntargets=source%flux_ntargets
@@ -2090,7 +2091,7 @@ CALL psi_eval%setup(device%fe_rep)
 CALL psi_geval%shared_setup(psi_eval)
 ALLOCATE(wt_tmp(self%isoflux_ntargets))
 wt_tmp=1.d0
-IF(device%isoflux_grad_wt_lim>0.d0)THEN
+IF(self%isoflux_grad_wt_lim>0.d0)THEN
   psi_geval2%u=>psi_full
   CALL psi_geval2%setup(device%fe_rep)
 END IF
@@ -2102,7 +2103,7 @@ DO j=1,self%isoflux_ntargets
   CALL bmesh_findcell(device%fe_rep%mesh,cells((j-1)*2+2),self%isoflux_targets(4:5,j),f)
   CALL psi_eval%interp(cells((j-1)*2+2),f,goptmp,pol_val)
   rhs(j)=rhs(j)-pol_val(1)
-  IF(device%isoflux_grad_wt_lim>0.d0)THEN
+  IF(self%isoflux_grad_wt_lim>0.d0)THEN
     CALL device%fe_rep%mesh%jacobian(cells((j-1)*2+1),f,goptmp,v)
     CALL psi_geval2%interp(cells((j-1)*2+1),f,goptmp,gpsi)
     wt_tmp(j)=SQRT(SUM(gpsi(1:2)**2))
@@ -2218,7 +2219,7 @@ DO i=1,ndof_plasma
 END DO
 !---Enforce difference of fluxes
 wt_max=MAXVAL(wt_tmp)
-wt_min=device%isoflux_grad_wt_lim*wt_max
+wt_min=self%isoflux_grad_wt_lim*wt_max
 DO j=1,self%isoflux_ntargets
   err_mat(j,:)=err_mat(j,:)*self%isoflux_targets(3,j)*wt_max/MAX(wt_min,wt_tmp(j))
   rhs(j)=rhs(j)*self%isoflux_targets(3,j)*wt_max/MAX(wt_min,wt_tmp(j))
@@ -2878,10 +2879,9 @@ IF(ALL(factory%target_weights<=0.d0))THEN
   ! Solve for parameters
   CALL lapack_matinv(3,self%param_mat,ierr_loc,pm=.FALSE.)
   IF(ierr_loc/=0)THEN
-    IF(PRESENT(ierr))THEN
-      ierr=-6
-      self%ierr = ierr
-    END IF
+    self%nl_its=-i
+    self%ierr=-6
+    IF(PRESENT(ierr))ierr=-6
     RETURN
   END IF
   self%param_vec=MATMUL(self%param_mat,self%param_rhs)
@@ -2901,10 +2901,9 @@ IF(equil%isoflux_ntargets+equil%flux_ntargets+equil%saddle_ntargets>0)THEN
     self%param_psi(2)%f=>self%psi_press
     CALL equil%fit_isoflux(self%psip,ierr_loc,self%mat_save,self%param_rhs,self%param_psi)
     IF(ierr_loc/=0)THEN
-      IF(PRESENT(ierr))THEN
-        ierr=-7
-        self%ierr = ierr
-      END IF
+      self%nl_its=-i
+      self%ierr=-7
+      IF(PRESENT(ierr))ierr=-7
       RETURN
     END IF
     equil%ffp_scale=self%param_rhs(1)
@@ -2913,10 +2912,9 @@ IF(equil%isoflux_ntargets+equil%flux_ntargets+equil%saddle_ntargets>0)THEN
   ELSE
     CALL equil%fit_isoflux(self%psip,ierr_loc)
     IF(ierr_loc/=0)THEN
-      IF(PRESENT(ierr))THEN
-        ierr=-7
-        self%ierr = ierr
-      END IF
+      self%nl_its=-i
+      self%ierr=-7
+      IF(PRESENT(ierr))ierr=-7
       RETURN
     END IF
   END IF
@@ -3205,10 +3203,8 @@ DO i=1,self%maxits
         SQRT(solver%nl_res),equil%o_point(1),equil%o_point(2),equil%vcontrol_val/mu0
   END IF
   IF(step_err /= 0)THEN
-    IF(PRESENT(ierr))THEN
-      ierr = step_err
-      err_reason=gs_err_reason(step_err)
-    END IF
+    IF(PRESENT(ierr))ierr = step_err
+    err_reason=gs_err_reason(step_err)
     IF(oft_env%pm)WRITE(*,'(3A)')oft_indent,'Equilibrium solve Failed: ',TRIM(err_reason)
     EXIT
   END IF
@@ -6952,6 +6948,7 @@ IF(ASSOCIATED(self%mop_axis))THEN
   CALL self%mop_axis%delete()
   DEALLOCATE(self%mop_axis)
 END IF
+IF(ASSOCIATED(self%gs_solvers))DEALLOCATE(self%gs_solvers) ! Solvers are deleted with their equilibria first
 end subroutine factory_destroy
 !------------------------------------------------------------------------------
 !> Destroy internal storage and nullify references for Grad-Shafranov object

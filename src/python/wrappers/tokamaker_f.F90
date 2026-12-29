@@ -478,11 +478,7 @@ IF(.NOT.tokamaker_ccast(tMaker_ptr,tMaker_obj,error_str))RETURN
 !------------------------------------------------------------------------------
 tMaker_obj%n_eq = n_eq
 tMaker_obj%device%n_eq = n_eq
-ALLOCATE(tMaker_obj%gs_equils(n_eq))
-ALLOCATE(tMaker_obj%device%gs_solvers(n_eq))
-DO i=1, n_eq
-  ALLOCATE(tMaker_obj%gs_equils(i)%eq)
-END DO
+ALLOCATE(tMaker_obj%gs_equils(n_eq)) ! Equilibria are set by Python (tokamaker_equil_set), solvers by device%setup
 tMaker_obj%step = 1
 
 !------------------------------------------------------------------------------
@@ -2567,9 +2563,9 @@ IF(ntargets>0)THEN
   tMaker_obj%gs_equils(eq_idx)%eq%isoflux_targets(1:2,:)=targets
   tMaker_obj%gs_equils(eq_idx)%eq%isoflux_targets(3,:)=weights
   tMaker_obj%gs_equils(eq_idx)%eq%isoflux_targets(4:5,:)=ref_points
-  tMaker_obj%device%isoflux_grad_wt_lim=1.d0/grad_wt_lim
+  tMaker_obj%gs_equils(eq_idx)%eq%isoflux_grad_wt_lim=1.d0/grad_wt_lim
 ELSE
-  tMaker_obj%device%isoflux_grad_wt_lim=-1.d0
+  tMaker_obj%gs_equils(eq_idx)%eq%isoflux_grad_wt_lim=-1.d0
 END IF
 END SUBROUTINE tokamaker_set_isoflux
 !---------------------------------------------------------------------------------
